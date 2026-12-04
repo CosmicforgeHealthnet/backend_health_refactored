@@ -733,6 +733,10 @@ const finalUploadsPath = (process.env.UPLOAD_DIRECTORY && !path.isAbsolute(proce
 console.log('Static file serving /images from:', finalUploadsPath);
 app.use('/images', express.static(finalUploadsPath));
 app.use('/images', (req, res) => res.status(404).json({ error: 'Image file not found' }));
+// Profile-picture uploads (PUT /api/doctor/auth-info and others) save to the same folder
+// but record their URL as /uploads/images/<file>. Serve that path too, so those links load.
+app.use('/uploads/images', express.static(finalUploadsPath));
+app.use('/uploads/images', (req, res) => res.status(404).json({ error: 'Image file not found' }));
 
 // Protect /safe routes
 // app.use("/safe", authenticateJWT, legacyAuthRoutes);
