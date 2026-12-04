@@ -1254,8 +1254,13 @@ class DoctorVerificationService {
     const verificationRequest = await verificationRequestRepo.findById(document.verificationRequestId);
 
     if (user && verificationRequest) {
-      // Send email notification
-      await sendDocumentUploadEmail(user, document, verificationRequest);
+      // Send email notification. The document is already saved at this point, so an
+      // email failure (e.g. SMTP down) must not turn a successful upload into an error.
+      try {
+        await sendDocumentUploadEmail(user, document, verificationRequest);
+      } catch (error) {
+        console.error("Error sending document upload email:", error);
+      }
     }
 
     try {
