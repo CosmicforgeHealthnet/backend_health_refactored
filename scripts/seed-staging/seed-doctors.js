@@ -153,7 +153,7 @@ const usedPhotos = new Set(Object.values(assigned));
 function photoFor(email, gender) {
   if (assigned[email]) return path.join(PHOTOS, assigned[email]);
   const g = gender === 'male' ? 'men' : 'women';
-  const free = fs.readdirSync(path.join(PHOTOS, g)).filter((f) => /^d+.jpg$/.test(f))
+  const free = fs.readdirSync(path.join(PHOTOS, g)).filter((f) => /^\d+\.jpg$/.test(f))
     .sort((a, b) => parseInt(a) - parseInt(b)).map((f) => `${g}/${f}`).find((rel) => !usedPhotos.has(rel));
   if (!free) return null; // none left this round
   assigned[email] = free; usedPhotos.add(free);
