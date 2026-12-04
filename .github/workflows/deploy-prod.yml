@@ -5,14 +5,37 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      deploy_sha:
+        description: "Rollback: full commit SHA of an earlier production build to redeploy (leave empty for a normal build + deploy)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# Never run two production deploys at once; a newer push waits for the current one.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
 
 env:
   BACKEND_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-backend
   AI_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-ai
+  # Every deploy runs the exact images built for one commit (not a moving "latest" tag).
+  DEPLOY_SHA: ${{ inputs.deploy_sha || github.sha }}
+  PRODUCTION_URL: https://api.cosmicforge-healthnet.com
 
 jobs:
+  ci:
+    name: CI (tests, audit, lint)
+    if: ${{ !inputs.deploy_sha }}
+    uses: ./.github/workflows/ci.yml
+
   build-and-push:
+    needs: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: production
 
     steps:
@@ -54,12 +77,21 @@ jobs:
 
   deploy:
     needs: build-and-push
+    # Normal run: only after a successful build. Rollback run: build is skipped on purpose.
+    if: ${{ !cancelled() && (needs.build-and-push.result == 'success' || (inputs.deploy_sha != '' && needs.build-and-push.result == 'skipped')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: production
 
     steps:
+      - name: Validate the commit being deployed
+        run: |
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "deploy_sha must be a full 40-character commit SHA"; exit 1; }
+          echo "Deploying commit $DEPLOY_SHA"
+
       - name: Deploy to Production VPS
-        uses: appleboy/ssh-action@master
+        # Pinned to the v1.2.5 commit: this action receives the server's SSH key.
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         env:
           PROD_ENV_FILE: ${{ secrets.PROD_ENV_FILE }}
         with:
@@ -79,7 +111,7 @@ jobs:
             echo "Syncing code..."
             git remote set-url origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
             git fetch origin
-            git reset --hard origin/main
+            git reset --hard ${{ env.DEPLOY_SHA }}
 
             echo "Setting environment..."
             echo "# Updated at: $(date)" > .env.production
@@ -100,8 +132,8 @@ jobs:
             echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
 
             echo "Pulling images..."
-            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-backend:latest
-            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-ai:latest
+            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-backend:prod-${{ env.DEPLOY_SHA }}
+            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-ai:prod-${{ env.DEPLOY_SHA }}
             docker pull redis:alpine
             docker pull nginx:alpine
 
@@ -153,7 +185,7 @@ jobs:
               --network cosmic_network_prod \
               --restart unless-stopped \
               --env-file .env.production \
-              ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-ai:latest
+              ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-ai:prod-${{ env.DEPLOY_SHA }}
               
             echo "Starting Backend..."
             # The container runs as the unprivileged "node" user (uid 1000), so it must own the uploads folder.
@@ -170,7 +202,7 @@ jobs:
                -e PORT=5000 \
                -p 127.0.0.1:5000:5000 \
                -v $DEPLOY_PATH/uploads:/app/uploads \
-               ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-backend:latest
+               ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-backend:prod-${{ env.DEPLOY_SHA }}
               
             echo "Freeing port 80/443 — force-removing any container holding these ports..."
             docker rm -f cosmic_gateway_dev 2>/dev/null || true
@@ -228,3 +260,15 @@ jobs:
             echo "--- Backend Logs ---"
             docker logs cosmic_backend_prod --tail 100
             exit 1
+
+  verify:
+    name: Verify live production (HTTPS + security checks)
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+      - name: Smoke test from outside the server
+        run: bash scripts/ci/smoke-test.sh "$PRODUCTION_URL" production
