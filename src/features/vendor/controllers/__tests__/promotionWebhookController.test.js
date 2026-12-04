@@ -24,7 +24,7 @@ const OLD_ENV = process.env;
 
 beforeEach(() => {
   jest.clearAllMocks();
-  process.env = { ...OLD_ENV, PAYSTACK_SECRET_KEY: 'paystack-secret', FLUTTERWAVE_SECRET_KEY: 'flutterwave-secret' };
+  process.env = { ...OLD_ENV, PAYSTACK_SECRET_KEY: 'paystack-secret', FLUTTERWAVE_SECRET_HASH: 'flutterwave-secret' };
   promotionService.activatePromotion = jest.fn().mockResolvedValue(undefined);
 });
 
@@ -141,6 +141,20 @@ describe('handleFlutterwave', () => {
   test('rejects with 401 when verif-hash does not match the configured secret', async () => {
     const req = {
       headers: { 'verif-hash': 'wrong-secret' },
+      body: { event: 'charge.completed', data: { status: 'successful', tx_ref: 'ref-1' } },
+    };
+    const res = makeRes();
+
+    await promotionWebhookController.handleFlutterwave(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(promotionService.activatePromotion).not.toHaveBeenCalled();
+  });
+
+  test('rejects with 401 when no secret hash is configured and no header is sent (fail closed)', async () => {
+    delete process.env.FLUTTERWAVE_SECRET_HASH;
+    const req = {
+      headers: {},
       body: { event: 'charge.completed', data: { status: 'successful', tx_ref: 'ref-1' } },
     };
     const res = makeRes();

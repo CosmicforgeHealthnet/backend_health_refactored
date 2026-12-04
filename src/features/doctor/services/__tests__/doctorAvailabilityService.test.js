@@ -381,14 +381,14 @@ describe('getAvailableSlots', () => {
         expect(result.availableSlots).toEqual(['09:00', '11:00']);
     });
 
-    test('filters out today\'s slots inside the 1-hour booking buffer, keeping later ones', async () => {
+    test('filters out today\'s slots inside the doctor\'s minimum notice window, keeping later ones', async () => {
         jest.useFakeTimers();
-        // "Now" is 2026-08-31T09:15:00Z, so anything before 10:15 is within the
-        // 60-minute buffer and must be filtered when the requested date is today.
+        // "Now" is 2026-08-31T09:15:00Z and the doctor requires 60 minutes' notice,
+        // so anything before 10:15 must be filtered when the requested date is today.
         jest.setSystemTime(new Date('2026-08-31T09:15:00.000Z'));
 
         service.availabilityRepository.findByDoctorAndDay = jest.fn().mockResolvedValue([
-            { startTime: '09:00', endTime: '12:00', slotDuration: 60, breakTime: 0 },
+            { startTime: '09:00', endTime: '12:00', slotDuration: 60, breakTime: 0, minimumNoticeMinutes: 60 },
         ]);
 
         const result = await service.getAvailableSlots(DOCTOR_ID, '2026-08-31', 'UTC');

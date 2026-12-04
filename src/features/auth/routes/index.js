@@ -9,6 +9,22 @@ const router = require("express").Router();
 // Import controller from the existing location (will be moved later)
 const authController = require("../controllers/authController");
 const { authenticateJWT } = require("../middlewares/authMiddleware");
+const {
+  loginLimiter,
+  otpVerifyLimiter,
+  messageSendLimiter,
+  refreshLimiter,
+  authIpLimiter,
+} = require("../../../shared/middlewares/authRateLimiters");
+
+// Admin-only guard for internal tools
+const requireAdmin = (req, res, next) =>
+  ["admin", "super_admin"].includes(req.user?.role)
+    ? next()
+    : res.status(403).json({ error: "Insufficient permissions" });
+
+// Broad per-IP ceiling across every auth endpoint
+router.use(authIpLimiter);
 const referralRoutes = require("./referral");
 const mfaRoutes = require("./mfa");
 
@@ -69,8 +85,8 @@ const mfaRoutes = require("./mfa");
  *                 type: string
  *                 description: Medical specialty for doctors
  */
-router.post("/signup", authController.signup);
-router.post("/signup-otp", authController.signupOtp);
+router.post("/signup", messageSendLimiter, authController.signup);
+router.post("/signup-otp", messageSendLimiter, authController.signupOtp);
 router.get("/signup", (req, res) => {
     res.status(405).json({
         error: "Method Not Allowed",
@@ -91,7 +107,7 @@ router.get("/signup", (req, res) => {
  *       
  *       **Legacy route**: `POST /auth/login` (deprecated)
  */
-router.post("/login", authController.login);
+router.post("/login", loginLimiter, authController.login);
 /**
  * @swagger
  * /api/auth/logout:
@@ -145,7 +161,7 @@ router.get("/me", authenticateJWT, authController.getCurrentUser);
  *       **Legacy route**: `GET /auth/verify-email` (deprecated)
  */
 router.get("/verify-email", authController.verifyEmail);
-router.post("/verify-email-otp", authController.verifyEmailOtp);
+router.post("/verify-email-otp", otpVerifyLimiter, authController.verifyEmailOtp);
 router.get("/check-verification-status", authController.checkVerificationStatus);
 
 /**
@@ -159,7 +175,7 @@ router.get("/check-verification-status", authController.checkVerificationStatus)
  *       
  *       **Legacy route**: `POST /auth/refresh` (deprecated)
  */
-router.post("/refresh", authController.refresh);
+router.post("/refresh", refreshLimiter, authController.refresh);
 
 // ============================================
 // PASSWORD RESET ROUTES
@@ -176,9 +192,9 @@ router.post("/refresh", authController.refresh);
  *       
  *       **Legacy route**: `POST /auth/password-reset-request` (deprecated)
  */
-router.post("/password-reset-request", authController.requestPasswordReset);
-router.post("/password-reset-otp-request", authController.requestPasswordResetOtp);
-router.post("/verify-password-reset-otp", authController.verifyPasswordResetOtp);
+router.post("/password-reset-request", messageSendLimiter, authController.requestPasswordReset);
+router.post("/password-reset-otp-request", messageSendLimiter, authController.requestPasswordResetOtp);
+router.post("/verify-password-reset-otp", otpVerifyLimiter, authController.verifyPasswordResetOtp);
 
 /**
  * @swagger
@@ -191,7 +207,7 @@ router.post("/verify-password-reset-otp", authController.verifyPasswordResetOtp)
  *       
  *       **Legacy route**: `POST /auth/reset-password` (deprecated)
  */
-router.post("/reset-password", authController.resetPassword);
+router.post("/reset-password", otpVerifyLimiter, authController.resetPassword);
 
 /**
  * @swagger
@@ -204,7 +220,7 @@ router.post("/reset-password", authController.resetPassword);
  *       
  *       **Legacy route**: `POST /auth/resend-password-reset` (deprecated)
  */
-router.post("/resend-password-reset", authController.resendPasswordReset);
+router.post("/resend-password-reset", messageSendLimiter, authController.resendPasswordReset);
 
 // ============================================
 // EMAIL VERIFICATION ROUTES
@@ -221,7 +237,7 @@ router.post("/resend-password-reset", authController.resendPasswordReset);
  *
  *       **Legacy route**: `POST /auth/resend-verification` (deprecated)
  */
-router.post("/resend-verification", authController.resendVerification);
+router.post("/resend-verification", messageSendLimiter, authController.resendVerification);
 
 /**
  * @swagger
@@ -275,7 +291,7 @@ router.get("/check-verification-status", authController.checkVerificationStatus)
  *       
  *       **Legacy route**: `POST /auth/magic-link` (deprecated)
  */
-router.post("/magic-link", authController.requestMagicLink);
+router.post("/magic-link", messageSendLimiter, authController.requestMagicLink);
 
 /**
  * @swagger
@@ -301,7 +317,7 @@ router.get("/magic-login", authController.consumeMagicLink);
  *       the Doctor mobile app directly (cosmicforge-mobile-doctor://magic-link?token=xxx).
  *       No browser redirect needed.
  */
-router.post("/magic-link/mobile", authController.requestMobileMagicLink);
+router.post("/magic-link/mobile", messageSendLimiter, authController.requestMobileMagicLink);
 
 /**
  * @swagger
@@ -313,7 +329,7 @@ router.post("/magic-link/mobile", authController.requestMobileMagicLink);
  *       Called by the Doctor app after it receives the token from the deep link.
  *       Returns accessToken, refreshToken and payload.
  */
-router.post("/magic-link/mobile-verify", authController.verifyMobileMagicLink);
+router.post("/magic-link/mobile-verify", otpVerifyLimiter, authController.verifyMobileMagicLink);
 
 // ============================================
 // GOOGLE OAUTH ROUTES
@@ -392,15 +408,18 @@ router.get("/google/callback", authController.googleCallback);
  *       403:
  *         description: Geographic restriction (for patients)
  */
-router.post("/google/mobile-login", authController.googleMobileLogin);
+router.post("/google/mobile-login", loginLimiter, authController.googleMobileLogin);
 
 router.use("/referrals", referralRoutes);
 router.use("/mfa", mfaRoutes);
 
 // ─── DEV ONLY: SMTP test endpoint ────────────────────────────────────────────
 // POST /api/auth/test-email   body: { "to": "some@email.com" }
-// Remove or protect this route before going to production
-router.post("/test-email", async (req, res) => {
+// Disabled in production; elsewhere restricted to admins (it sends email to any address).
+router.post("/test-email", authenticateJWT, requireAdmin, async (req, res) => {
+  if (process.env.NODE_ENV === "production") {
+    return res.status(404).json({ error: "Route not found" });
+  }
   try {
     const emailService = require("../../../shared/services/email/emailService");
     const to = req.body?.to;

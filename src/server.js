@@ -1,4 +1,7 @@
 require('dotenv').config();
+require("./config"); // loads .env.<NODE_ENV> so the check below sees every variable
+// Refuse to boot in production with missing or weak secrets (throws before anything listens).
+require("./shared/security").assertProductionSecrets();
 const { app, httpServer } = require("./app");
 const AppDataSource = require("./config/database");
 const redisClient = require("./config/redisClient");

@@ -81,3 +81,7 @@ env/
 .env/
 venv.bak/
 
+
+# Credentials must never be committed
+test-users-credentials.csv
+*credentials*.csv

@@ -1,4 +1,5 @@
 // src/repositories/documentFileRepository.js
+const { safeOrderBy } = require('../../../shared/security');
 const AppDataSource = require('../../../config/database');
 
 class DocumentFileRepository {
@@ -59,7 +60,7 @@ class DocumentFileRepository {
     }
 
     // Sorting
-    queryBuilder.orderBy(`file.${sortBy}`, sortOrder);
+    safeOrderBy(queryBuilder, 'file', sortBy, sortOrder, 'createdAt');
 
     // Pagination
     const skip = (page - 1) * limit;
@@ -299,7 +300,7 @@ class DocumentFileRepository {
     }
 
     // Sorting
-    queryBuilder.orderBy(`file.${sortBy}`, sortOrder);
+    safeOrderBy(queryBuilder, 'file', sortBy, sortOrder, 'createdAt');
 
     // Pagination
     const skip = (page - 1) * limit;
@@ -348,7 +349,7 @@ class DocumentFileRepository {
       queryBuilder.andWhere('file.fhirSensitivityLevel = :fhirSensitivityLevel', { fhirSensitivityLevel });
     }
 
-    queryBuilder.orderBy(`file.${sortBy}`, sortOrder);
+    safeOrderBy(queryBuilder, 'file', sortBy, sortOrder, 'createdAt');
 
     const skip = (page - 1) * limit;
     queryBuilder.skip(skip).take(limit);
@@ -489,7 +490,7 @@ class DocumentFileRepository {
     }
 
     // Sorting
-    queryBuilder.orderBy(`file.${sortBy}`, sortOrder);
+    safeOrderBy(queryBuilder, 'file', sortBy, sortOrder, 'createdAt');
 
     // Pagination
     const skip = (page - 1) * limit;

@@ -1,4 +1,5 @@
 // src/repositories/documentFolderRepository.js
+const { safeOrderBy } = require('../../../shared/security');
 const AppDataSource = require('../../../config/database');
 
 class DocumentFolderRepository {
@@ -66,7 +67,7 @@ class DocumentFolderRepository {
     }
 
     // Sorting
-    queryBuilder.orderBy(`folder.${sortBy}`, sortOrder);
+    safeOrderBy(queryBuilder, 'folder', sortBy, sortOrder, 'createdAt');
 
     // Pagination
     const skip = (page - 1) * limit;

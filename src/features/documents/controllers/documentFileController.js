@@ -3,6 +3,7 @@ const DocumentFileService = require('../services/documentFileService');
 const DocumentFolderMiddleware = require('../middlewares/documentFolderMiddleware');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const { safeEqual } = require('../../../shared/security');
 const fs = require('fs').promises;
 const path = require('path');
 
@@ -880,13 +881,17 @@ class DocumentFileController {
         return false;
       }
 
-      // Regenerate token and compare
+      // Regenerate token and compare. With no secret configured, refuse every link:
+      // otherwise the "secret" would be the literal string "undefined" and anyone could forge one.
       const secret = process.env.URL_SIGNING_SECRET;
+      if (!secret || !Number.isFinite(expiresAt)) {
+        return false;
+      }
       const expectedToken = crypto.createHash('sha256')
         .update(`${fileId}:${expiresAt}:${secret}`)
         .digest('hex');
 
-      return token === expectedToken;
+      return safeEqual(String(token), expectedToken);
 
     } catch (error) {
       return false;

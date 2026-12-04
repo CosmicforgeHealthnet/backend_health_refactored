@@ -6,8 +6,10 @@ const express = require("express");
 const { createServer } = require("node:http");
 const cors = require("cors");
 const path = require('node:path');
-const archiver = require('archiver');
+const helmet = require("helmet");
 const swaggerUi = require("swagger-ui-express");
+const { productionSafeOrigins, safeEqual, isProduction } = require("./shared/security");
+const { apiLimiter } = require("./shared/middlewares/authRateLimiters");
 const morgan = require("morgan");
 const logger = require("./config/logger");
 
@@ -78,6 +80,7 @@ const analyticsFeature = require("./features/analytics");
 const vendorFeature = require("./features/vendor");
 const shopFeature   = require("./features/shop");
 const cartFeature   = require("./features/cart");
+const reviewsFeature = require("./features/reviews");
 const communityFeature = require("./features/community");
 
 // Legacy Compatibility Routes
@@ -97,7 +100,6 @@ const communityFeature = require("./features/community");
 const { initWebSocket } = require("./config/websocket");
 const ChatSocketHandler = require("./features/chat/websocket/chatSocket");
 const NotificationSocketHandler = require("./features/notifications/websocket/notificationSocket");
-const checkUserTier = require("./shared/middlewares/checkUserTier");
 const { getLocationFromIP } = require("./shared/middlewares/locationMiddleware");
 
 // Use auth middleware from feature
@@ -226,16 +228,33 @@ doctorSwaggerDoc.servers = [
 // ============================================
 // GLOBAL MIDDLEWARE
 // ============================================
+// Behind nginx: trust exactly one proxy hop so req.ip is the real client IP
+// (needed for rate limiting and audit logs) without letting clients spoof it.
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
+
+// Security headers. CSP is off because this is a JSON API whose only HTML is
+// Swagger UI (inline scripts); cross-origin resource policy is relaxed so the
+// web/mobile apps on other origins can still load /images.
+app.use(helmet({
+    contentSecurityPolicy: false,
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+}));
+
 app.use(morgan("combined", {
   stream: { write: (msg) => logger.info(msg.trim()) },
 }));
-app.use(cors({
-    origin: config.corsOrigins,
+const corsOptions = {
+    origin: productionSafeOrigins(config.corsOrigins),
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
     credentials: true
-}));
-app.options("*", cors());
+};
+app.use(cors(corsOptions));
+app.options("*", cors(corsOptions));
+
+// Per-IP ceiling for the whole API (auth endpoints have stricter limits of their own).
+app.use("/api", apiLimiter);
 
 app.use(express.json({
     verify: (req, res, buf) => {
@@ -267,6 +286,18 @@ app.use((req, res, next) => {
 // ============================================
 // SWAGGER DOCS
 // ============================================
+// The docs list every endpoint, so they are hidden in production unless
+// ENABLE_API_DOCS=true is set explicitly.
+const API_DOC_PATHS = [
+    '/api-docs', '/pharmacy-docs', '/lab-docs', '/sos-docs', '/service-docs', '/patient-docs',
+    '/doctor-docs', '/platform-config-docs', '/admin-ops-docs', '/analytics-docs', '/cart-docs',
+    '/shop-docs', '/community-docs', '/vendor-analytics-docs', '/promotions-docs', '/vendor-docs',
+    '/pharmacy-session-docs', '/vendor-orders-docs', '/hybrid-pharmacy-docs',
+];
+if (isProduction() && process.env.ENABLE_API_DOCS !== 'true') {
+    app.use(API_DOC_PATHS, (req, res) => res.status(404).json({ error: 'Route not found' }));
+}
+
 app.use('/api-docs', swaggerUi.serveFiles(swaggerDoc, {}), swaggerUi.setup(swaggerDoc, {
     customCss: '.swagger-ui .topbar { display: none }',
     customSiteTitle: "CosmicForge Main API",
@@ -527,22 +558,8 @@ app.get("/", (req, res) => {
     });
 });
 
-// Premium tier check example
-app.get("/premium-only", checkUserTier("premium"), (req, res) => {
-    res.send("Welcome Premium user!");
-});
-
-// File serving route
+// File serving route (access is controlled by a signed, expiring URL)
 app.get("/files/:fileId", DocumentFileController.serveFile);
-
-// Download uploads route
-app.get('/download-uploads', async (req, res) => {
-    const archive = archiver('zip', { zlib: { level: 9 } });
-    res.attachment('uploads.zip');
-    archive.pipe(res);
-    archive.directory('/opt/render/project/uploads', false);
-    await archive.finalize();
-});
 
 // ============================================
 // NEW FEATURE ROUTES (Recommended)
@@ -581,6 +598,7 @@ app.use("/api/analytics", analyticsFeature.router);
 app.use("/api/vendor",   vendorFeature.router);
 app.use("/api/shop",     shopFeature.router);
 app.use("/api/cart",     cartFeature.router);
+app.use("/api/reviews",  reviewsFeature.router);
 app.use("/api/community", communityFeature.router);
 app.use("/api/health", require("./features/health").router); // Public health content (news, etc.) for the patient dashboard
 
@@ -634,7 +652,7 @@ app.use("/search", search);
 app.post("/api/internal/lab/payments/initiate", async (req, res) => {
   try {
     const bridgeSecret = req.headers["x-lab-payment-secret"];
-    if (!bridgeSecret || bridgeSecret !== process.env.LAB_PAYMENT_BRIDGE_SECRET) {
+    if (!safeEqual(bridgeSecret, process.env.LAB_PAYMENT_BRIDGE_SECRET)) {
       return res.status(403).json({ success: false, message: "Forbidden" });
     }
     const axios = require("axios");
@@ -714,77 +732,7 @@ const finalUploadsPath = (process.env.UPLOAD_DIRECTORY && !path.isAbsolute(proce
 
 console.log('Static file serving /images from:', finalUploadsPath);
 app.use('/images', express.static(finalUploadsPath));
-app.use('/images', (req, res) => {
-    // DEBUG: Enhanced 404 handler for images
-    const fs = require('node:fs');
-    const requestedPath = path.join(finalUploadsPath, req.path);
-
-    console.log(`[DEBUG] Image 404: Request for ${req.originalUrl}`);
-    console.log(`[DEBUG] Image 404: Static Root is ${finalUploadsPath}`);
-    console.log(`[DEBUG] Image 404: Looking for ${requestedPath}`);
-
-    let exists = false;
-    let dirContents = [];
-    let dirError = null;
-
-    try {
-        exists = fs.existsSync(requestedPath);
-        if (fs.existsSync(finalUploadsPath)) {
-            dirContents = fs.readdirSync(finalUploadsPath);
-        } else {
-            dirError = 'Static root directory does not exist';
-        }
-    } catch (e) {
-        dirError = e.message;
-    }
-
-    console.log(`[DEBUG] Image 404: File exists? ${exists}`);
-    if (dirContents.length > 0) {
-        console.log(`[DEBUG] Image 404: Directory has ${dirContents.length} files. First 5: ${dirContents.slice(0, 5).join(', ')}`);
-    }
-
-    res.status(404).json({
-        error: 'Image file not found',
-        path: req.originalUrl,
-        debug: {
-            resolvedPath: finalUploadsPath,
-            requestedFile: requestedPath,
-            fileExists: exists,
-            directoryExists: !dirError,
-            directoryError: dirError,
-            filesInDirectory: dirContents.slice(0, 10), // Show first 10 files
-            totalFiles: dirContents.length,
-            env: {
-                UPLOAD_DIRECTORY: process.env.UPLOAD_DIRECTORY,
-                NODE_ENV: process.env.NODE_ENV
-            }
-        }
-    });
-});
-
-// Debug route
-app.get('/debug-files', (req, res) => {
-    const fs = require('node:fs');
-    try {
-        // Use the same path variable as the static middleware
-        const files = fs.readdirSync(finalUploadsPath);
-        res.json({
-            status: 'success',
-            resolvedPath: finalUploadsPath,
-            cwd: process.cwd(),
-            filesCount: files.length,
-            // Show first 20 files
-            files: files.slice(0, 20)
-        });
-    } catch (error) {
-        res.status(500).json({
-            status: 'error',
-            error: error.message,
-            resolvedPath: finalUploadsPath,
-            cwd: process.cwd()
-        });
-    }
-});
+app.use('/images', (req, res) => res.status(404).json({ error: 'Image file not found' }));
 
 // Protect /safe routes
 // app.use("/safe", authenticateJWT, legacyAuthRoutes);

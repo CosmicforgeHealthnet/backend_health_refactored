@@ -1,6 +1,7 @@
 const express               = require("express");
 const router                = express.Router();
 const crypto                = require("node:crypto");
+const { safeEqual }         = require("../../../shared/security");
 const pharmacyWebhookCtrl   = require("../controllers/pharmacyWebhookController");
 const { logWebhookDelivery } = require('../../admin-ops/services/jobTracker');
 
@@ -46,7 +47,7 @@ const verifyPaystackSignature = (req, res, next) => {
       .update(req.rawBody, "utf8")
       .digest("hex");
 
-    if (hash !== signature) {
+    if (!safeEqual(hash, String(signature))) {
       return res.status(401).json({ error: "Invalid Paystack signature" });
     }
 
@@ -69,7 +70,7 @@ const verifyFlutterwaveSignature = (req, res, next) => {
       return next();
     }
 
-    if (!signature || signature !== secretHash) {
+    if (!safeEqual(String(signature || ""), secretHash)) {
       return res.status(401).json({ error: "Invalid Flutterwave signature" });
     }
 
