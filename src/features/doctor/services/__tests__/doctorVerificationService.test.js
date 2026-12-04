@@ -276,3 +276,32 @@ describe('rejectVerification - leaves users.status untouched', () => {
     ).resolves.toBeDefined();
   });
 });
+
+describe('sendDocumentUploadNotification - email failure must not fail the upload', () => {
+  const { sendDocumentUploadEmail } = require('../../../../shared/services/email/emailHelpers');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    userRepository.findById.mockResolvedValue({ id: 'doc-1', email: 'd@example.com', fullName: 'Dr Test' });
+    verificationRequestRepo.findById.mockResolvedValue({ id: 'vr-1', doctorId: 'doc-1' });
+    getNotificationSocket.mockReturnValue({ sendNotificationToUser: jest.fn().mockResolvedValue(undefined) });
+  });
+
+  it('resolves and still sends the in-app notification when the email fails', async () => {
+    sendDocumentUploadEmail.mockRejectedValue(new Error('connect ECONNREFUSED'));
+    const socket = { sendNotificationToUser: jest.fn().mockResolvedValue(undefined) };
+    getNotificationSocket.mockReturnValue(socket);
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(
+      doctorVerificationService.sendDocumentUploadNotification('doc-1', {
+        id: 'file-1', verificationRequestId: 'vr-1', originalFileName: 'licence.pdf', documentType: 'medical_license',
+      })
+    ).resolves.toBeUndefined();
+
+    expect(sendDocumentUploadEmail).toHaveBeenCalledTimes(1);
+    expect(socket.sendNotificationToUser).toHaveBeenCalledWith('doc-1', expect.objectContaining({
+      metadata: expect.objectContaining({ action: 'document_uploaded', documentId: 'file-1' }),
+    }));
+  });
+});
