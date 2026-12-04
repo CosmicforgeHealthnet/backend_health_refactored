@@ -1,6 +1,7 @@
 // ===== COMPONENT 1: CORE AUDIT SERVICE =====
 // src/services/advancedAuditService.js
 
+const { safeOrderBy } = require('../../../shared/security');
 const AppDataSource = require('../../../config/database');
 const crypto = require('crypto');
 const { AuditEventType, AuditSeverity, ComplianceFramework } = require('../entities/ComprehensiveAuditLog');
@@ -142,7 +143,7 @@ class AdvancedAuditService {
       }
 
       // Sorting
-      queryBuilder.orderBy(`audit.${sortBy}`, sortOrder);
+      safeOrderBy(queryBuilder, 'audit', sortBy, sortOrder, 'eventTimestamp');
 
       // Pagination
       const skip = (page - 1) * limit;

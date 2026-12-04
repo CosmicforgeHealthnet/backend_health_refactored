@@ -1,13 +1,19 @@
 const crypto           = require("crypto");
 const promotionService = require("../services/promotionService");
+const { safeEqual }    = require("../../../shared/security");
 
 class PromotionWebhookController {
     async handlePaystack(req, res) {
         const secret    = process.env.PAYSTACK_SECRET_KEY;
         const signature = req.headers["x-paystack-signature"];
-        const hash      = crypto.createHmac("sha512", secret).update(req.rawBody).digest("hex");
 
-        if (hash !== signature) {
+        if (!secret || !signature || !req.rawBody) {
+            return res.status(401).json({ error: "Missing signature" });
+        }
+
+        const hash = crypto.createHmac("sha512", secret).update(req.rawBody).digest("hex");
+
+        if (!safeEqual(hash, String(signature))) {
             return res.status(401).json({ error: "Invalid signature" });
         }
 
@@ -29,10 +35,12 @@ class PromotionWebhookController {
     }
 
     async handleFlutterwave(req, res) {
-        const secret    = process.env.FLUTTERWAVE_SECRET_KEY;
-        const signature = req.headers["verif-hash"];
+        // Flutterwave sends the dashboard "secret hash" in verif-hash (the same
+        // FLUTTERWAVE_SECRET_HASH the payment and pharmacy webhooks use), not the API secret key.
+        const secretHash = process.env.FLUTTERWAVE_SECRET_HASH;
+        const signature  = req.headers["verif-hash"];
 
-        if (signature !== secret) {
+        if (!safeEqual(String(signature || ""), secretHash)) {
             return res.status(401).json({ error: "Invalid signature" });
         }
 

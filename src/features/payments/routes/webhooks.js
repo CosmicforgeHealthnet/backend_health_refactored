@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const PaymentController = require('../controllers/paymentController');
 const crypto = require('crypto');
+const { safeEqual } = require('../../../shared/security');
 const captureRawBody = require('../../../shared/middlewares/captureRawBody');
 const { logWebhookDelivery } = require('../../admin-ops/services/jobTracker');
 
@@ -42,7 +43,7 @@ const verifyFlutterwaveSignature = (req, res, next) => {
             return res.status(401).json({ error: 'Unauthorized - Missing signature' });
         }
 
-        if (signature !== secretHash) {
+        if (!safeEqual(String(signature), secretHash)) {
             console.log('❌ Invalid Flutterwave signature');
             return res.status(401).json({ error: 'Invalid signature' });
         }
@@ -90,7 +91,7 @@ const verifyPaystackSignature = (req, res, next) => {
 
         console.log('- Calculated Hash:', hash ? `${hash.substring(0, 10)}...` : 'ERROR');
 
-        if (hash !== signature) {
+        if (!safeEqual(hash, String(signature))) {
             console.log('❌ Invalid Paystack signature mismatch');
             console.log(`Expected: ${hash}`);
             console.log(`Received: ${signature}`);

@@ -1,4 +1,5 @@
 // src/repositories/advancedAuditRepository.js
+const { safeOrderBy } = require('../../../shared/security');
 const AppDataSource = require('../../../config/database');
 
 class AdvancedAuditRepository {
@@ -124,7 +125,7 @@ class AdvancedAuditRepository {
     }
 
     // Sorting
-    queryBuilder.orderBy(`audit.${sortBy}`, sortOrder);
+    safeOrderBy(queryBuilder, 'audit', sortBy, sortOrder, 'eventTimestamp');
 
     // Pagination
     const skip = (page - 1) * limit;
@@ -265,7 +266,7 @@ class AdvancedAuditRepository {
       queryBuilder.andWhere('audit.eventTimestamp <= :endDate', { endDate });
     }
 
-    queryBuilder.orderBy(`audit.${sortBy}`, sortOrder);
+    safeOrderBy(queryBuilder, 'audit', sortBy, sortOrder, 'eventTimestamp');
 
     const skip = (page - 1) * limit;
     queryBuilder.skip(skip).take(limit);

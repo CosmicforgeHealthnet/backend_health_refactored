@@ -1,23 +1,29 @@
-FROM node:18-alpine
+# Node 22 LTS (Node 18 no longer receives security updates)
+FROM node:22-alpine
 
-# Create app directory
+ENV NODE_ENV=production
+# Skip git hooks setup (the "prepare" script) inside the image
+ENV HUSKY=0
 WORKDIR /app
 
-# Install app dependencies
+# Install exact versions from the lockfile (dev dependencies are needed for the swagger build)
 COPY package*.json ./
+RUN npm ci --include=dev --no-audit --no-fund
 
-# Install all dependencies to ensure build scripts (like swagger) work
-# We can use npm ci if package-lock.json is consistent, otherwise npm install
-RUN npm install
+# Copy source, owned by the unprivileged "node" user (uid 1000)
+COPY --chown=node:node . .
 
-# Copy source
-COPY . .
+# Build Swagger documentation, then drop dev-only packages from the final image
+RUN npm run build:all-swagger \
+    && npm prune --omit=dev \
+    && npm cache clean --force \
+    && mkdir -p /app/uploads /app/logs \
+    && chown -R node:node /app/uploads /app/logs
 
-# Build Swagger documentation
-RUN npm run build:all-swagger
+# Never run the app as root
+USER node
 
-# Expose the port
-EXPOSE 3000
+EXPOSE 5000
 
-# Start command
-CMD ["npm", "start"]
+# Start node directly (cross-env is a dev dependency and is pruned above)
+CMD ["node", "src/server.js"]

@@ -1,21 +1,25 @@
 const router       = require("express").Router();
 const orderService = require("../services/orderService");
 const crypto       = require("crypto");
+const { safeEqual } = require("../../../shared/security");
 
-// Paystack sends raw body — verify signature then process
+// Paystack sends raw body — verify signature then process.
+// The signature is mandatory: without it anyone could post a fake "charge.success".
 router.post("/", async (req, res) => {
     const secret    = process.env.PAYSTACK_SECRET_KEY;
     const signature = req.headers["x-paystack-signature"];
 
-    if (secret && signature) {
-        const hash = crypto
-            .createHmac("sha512", secret)
-            .update(req.rawBody || JSON.stringify(req.body))
-            .digest("hex");
+    if (!secret || !signature || !req.rawBody) {
+        return res.status(401).json({ error: "Missing signature" });
+    }
 
-        if (hash !== signature) {
-            return res.status(401).json({ error: "Invalid signature" });
-        }
+    const hash = crypto
+        .createHmac("sha512", secret)
+        .update(req.rawBody)
+        .digest("hex");
+
+    if (!safeEqual(hash, String(signature))) {
+        return res.status(401).json({ error: "Invalid signature" });
     }
 
     const { event, data } = req.body;

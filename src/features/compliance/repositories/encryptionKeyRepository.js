@@ -1,4 +1,5 @@
 // src/repositories/encryptionKeyRepository.js
+const { safeOrderBy } = require('../../../shared/security');
 const AppDataSource = require('../../../config/database');
 
 class EncryptionKeyRepository {
@@ -482,7 +483,7 @@ class EncryptionKeyRepository {
     }
 
     // Sorting
-    queryBuilder.orderBy(`key.${sortBy}`, sortOrder);
+    safeOrderBy(queryBuilder, 'key', sortBy, sortOrder, 'createdAt');
 
     // Pagination
     const skip = (page - 1) * limit;
