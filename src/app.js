@@ -256,6 +256,23 @@ app.options("*", cors(corsOptions));
 // Per-IP ceiling for the whole API (auth endpoints have stricter limits of their own).
 app.use("/api", apiLimiter);
 
+// Folder that holds uploaded images (profile pictures etc.)
+const uploadsPath = process.env.UPLOAD_DIRECTORY
+    ? path.join(process.env.UPLOAD_DIRECTORY, 'images')
+    : process.env.NODE_ENV === 'production'
+        ? '/app/uploads/images'
+        : path.join(__dirname, '../uploads/images');
+// Force absolute path resolution if ENV is relative
+const finalUploadsPath = (process.env.UPLOAD_DIRECTORY && !path.isAbsolute(process.env.UPLOAD_DIRECTORY))
+    ? path.join(__dirname, '..', process.env.UPLOAD_DIRECTORY, 'images')
+    : uploadsPath;
+
+// Profile-picture uploads build their URL from BACKEND_URL, which on some environments ends
+// in /api, giving /api/uploads/images/<file>. Serve it here, before any /api router (some apply
+// auth to every /api path), so those picture links load publicly.
+app.use('/api/uploads/images', express.static(finalUploadsPath));
+app.use('/api/uploads/images', (req, res) => res.status(404).json({ error: 'Image file not found' }));
+
 app.use(express.json({
     verify: (req, res, buf) => {
         req.rawBody = buf.toString();
@@ -719,17 +736,7 @@ app.post("/api/internal/lab/payments/initiate", async (req, res) => {
   }
 });
 
-// Static file serving for uploads
-const uploadsPath = process.env.UPLOAD_DIRECTORY
-    ? path.join(process.env.UPLOAD_DIRECTORY, 'images')
-    : process.env.NODE_ENV === 'production'
-        ? '/app/uploads/images'
-        : path.join(__dirname, '../uploads/images');
-// Force absolute path resolution if ENV is relative
-const finalUploadsPath = (process.env.UPLOAD_DIRECTORY && !path.isAbsolute(process.env.UPLOAD_DIRECTORY))
-    ? path.join(__dirname, '..', process.env.UPLOAD_DIRECTORY, 'images')
-    : uploadsPath;
-
+// Static file serving for uploads (finalUploadsPath is defined near the top, before the /api routers)
 console.log('Static file serving /images from:', finalUploadsPath);
 app.use('/images', express.static(finalUploadsPath));
 app.use('/images', (req, res) => res.status(404).json({ error: 'Image file not found' }));
