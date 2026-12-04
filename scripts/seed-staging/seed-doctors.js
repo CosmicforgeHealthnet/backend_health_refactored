@@ -142,8 +142,23 @@ function buildDoctor(i) {
     university: pick(r, UNIVERSITIES[cc]),
     fee: pick(r, c.fees),
     schedule: SCHEDULES[i % SCHEDULES.length],
-    photo: path.join(PHOTOS, gender === 'male' ? 'men' : 'women', `${(i * 37) % 100}.jpg`),
   };
+}
+
+// Every account gets its own photo, never reused. Assignments are saved, so later
+// top-up runs (with more photos added) can never hand out a photo already in use.
+const ASSIGN_FILE = process.env.SEED_ASSIGNMENTS || '/seed/photo-assignments.json';
+const assigned = fs.existsSync(ASSIGN_FILE) ? JSON.parse(fs.readFileSync(ASSIGN_FILE, 'utf8')) : {};
+const usedPhotos = new Set(Object.values(assigned));
+function photoFor(email, gender) {
+  if (assigned[email]) return path.join(PHOTOS, assigned[email]);
+  const g = gender === 'male' ? 'men' : 'women';
+  const free = fs.readdirSync(path.join(PHOTOS, g)).filter((f) => /^\d+\.jpg$/.test(f))
+    .sort((a, b) => parseInt(a) - parseInt(b)).map((f) => `${g}/${f}`).find((rel) => !usedPhotos.has(rel));
+  if (!free) return null; // none left this round
+  assigned[email] = free; usedPhotos.add(free);
+  fs.writeFileSync(ASSIGN_FILE, JSON.stringify(assigned, null, 1));
+  return path.join(PHOTOS, free);
 }
 
 // --------------------------------------------------------------- HTTP helpers
@@ -358,14 +373,18 @@ async function seedPatient(db, p) {
   };
 
   if (ONLY !== 'bulk') {
-    const testDoctor = { ...buildDoctor(99999), fullName: 'Test Doctor', email: `test.doctor@${DOMAIN}`, specialty: 'General Practice', subspecialty: 'Family Medicine', cc: 'NG', c: COUNTRY.NG, license: 'MDCN-STG-TEST', gender: 'female', photo: path.join(PHOTOS, 'women', '44.jpg') };
+    const testDoctor = { ...buildDoctor(99999), fullName: 'Test Doctor', email: `test.doctor@${DOMAIN}`, specialty: 'General Practice', subspecialty: 'Family Medicine', cc: 'NG', c: COUNTRY.NG, license: 'MDCN-STG-TEST', gender: 'female' };
+    testDoctor.photo = photoFor(testDoctor.email, 'female');
     console.log('Test doctor:', await run('test doctor', () => seedDoctor(db, adminToken, testDoctor)) ? 'ready' : 'FAILED');
-    console.log('Test patient:', await run('test patient', () => seedPatient(db, { email: `test.patient@${DOMAIN}`, fullName: 'Test Patient', phone: '+99980999990001', photo: path.join(PHOTOS, 'men', '32.jpg') })) ? 'ready' : 'FAILED');
+    console.log('Test patient:', await run('test patient', () => seedPatient(db, { email: `test.patient@${DOMAIN}`, fullName: 'Test Patient', phone: '+99980999990001', photo: photoFor(`test.patient@${DOMAIN}`, 'male') })) ? 'ready' : 'FAILED');
   }
 
+  let waiting = 0;
   if (ONLY !== 'test-accounts') {
     for (let i = START; i < COUNT; i++) {
       const d = buildDoctor(i);
+      d.photo = photoFor(d.email, d.gender);
+      if (!d.photo) { waiting++; continue; } // waits for the next batch of photos
       await run(`doctor ${i} ${d.email}`, () => seedDoctor(db, adminToken, d));
       if ((i + 1) % 25 === 0) console.log(`progress ${i + 1}/${COUNT} ok=${results.ok} failed=${results.failed.length}`);
     }
@@ -375,7 +394,7 @@ async function seedPatient(db, p) {
     `SELECT count(*) FILTER (WHERE role='doctor' AND status='doctor_active' AND email LIKE '%@${DOMAIN}') AS active_doctors,
             count(*) FILTER (WHERE role='doctor' AND email LIKE '%@${DOMAIN}' AND "profileImageUrl" IS NOT NULL) AS with_photo
        FROM users`);
-  console.log(`SUMMARY ok=${results.ok} failed=${results.failed.length} active_doctors=${sum.active_doctors} with_photo=${sum.with_photo}`);
+  console.log(`SUMMARY waiting_for_photo=${waiting} ok=${results.ok} failed=${results.failed.length} active_doctors=${sum.active_doctors} with_photo=${sum.with_photo}`);
   await db.end();
   process.exit(results.failed.length ? 1 : 0);
 })().catch((e) => { console.error('SEED ABORTED:', e.message); process.exit(1); });
