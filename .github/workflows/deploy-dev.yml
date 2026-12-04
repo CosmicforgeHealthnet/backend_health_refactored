@@ -124,6 +124,32 @@ jobs:
             echo "Setting up Network..."
             docker network create cosmic_network_dev 2>/dev/null || true
 
+            echo "Connecting the staging database..."
+            # Postgres runs as a long-lived container created once on the server (never published to the
+            # internet). Deploys only make sure it is running and attached to the app network.
+            if ! docker ps -a --format '{{.Names}}' | grep -qx cosmic_postgres_dev; then
+              echo "❌ cosmic_postgres_dev does not exist on this server. Create it before deploying."
+              exit 1
+            fi
+            docker start cosmic_postgres_dev >/dev/null
+            docker network connect cosmic_network_dev cosmic_postgres_dev 2>/dev/null || true
+
+            echo "Bootstrapping the database schema if it is empty..."
+            DB_NAME_VALUE=$(grep -E '^DB_NAME=' .env.dev | tail -1 | cut -d= -f2- | tr -d '"\r')
+            TABLES=$(docker exec cosmic_postgres_dev psql -U postgres -d "$DB_NAME_VALUE" -tAc \
+              "select count(*) from information_schema.tables where table_schema='public'")
+            if [ "$TABLES" = "0" ]; then
+              echo "Empty database '$DB_NAME_VALUE' - creating schema from entities (one-time)..."
+              docker run --rm \
+                --network cosmic_network_dev \
+                --env-file .env.dev \
+                -e NODE_ENV=development \
+                ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-backend:dev-latest \
+                node scripts/bootstrap-empty-db.js
+            else
+              echo "Database already has $TABLES tables - skipping bootstrap."
+            fi
+
             echo "Starting Redis..."
             # No external port — backend reaches Redis via Docker network alias redis:6379
             docker run -d \
@@ -143,7 +169,11 @@ jobs:
               ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-ai:dev-latest
 
             echo "Starting Backend Service..."
-            # No external port — Nginx reaches backend via Docker network
+            # No external port — Nginx reaches backend via Docker network.
+            # The image runs as the unprivileged "node" user (uid 1000) and has no dev
+            # dependencies (no nodemon/cross-env), so start node directly.
+            mkdir -p $(pwd)/uploads
+            chown -R 1000:1000 $(pwd)/uploads
             docker run -d \
               --name cosmic_backend_dev \
               --network cosmic_network_dev \
@@ -153,21 +183,23 @@ jobs:
                -e PORT=5000 \
                -v $(pwd)/uploads:/app/uploads \
                ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-backend:dev-latest \
-               npm run dev
+               node src/server.js
 
-            echo "Starting Nginx Gateway..."
+            echo "Starting Nginx Gateway (HTTPS for dev-api.cosmicforge-healthnet.com)..."
+            # Staging has its own server, so its gateway owns ports 80/443 directly.
+            if [ ! -f /etc/letsencrypt/live/dev-api.cosmicforge-healthnet.com/fullchain.pem ]; then
+              echo "❌ No TLS certificate for dev-api.cosmicforge-healthnet.com. Run certbot on the server first."
+              exit 1
+            fi
             docker run -d \
               --name cosmic_gateway_dev \
               --network cosmic_network_dev \
               --restart unless-stopped \
-              -p 8081:80 \
-              -v $(pwd)/deployment/nginx.dev.conf:/etc/nginx/nginx.conf:ro \
+              -p 80:80 -p 443:443 \
+              -v $(pwd)/deployment/nginx.staging.conf:/etc/nginx/nginx.conf:ro \
               -v $(pwd)/uploads:/app/uploads:ro \
+              -v /etc/letsencrypt:/etc/letsencrypt:ro \
               nginx:alpine
-
-            echo "Connecting prod Nginx to dev network so dev-api.cosmicforge-healthnet.com routes correctly..."
-            docker network connect cosmic_network_dev cosmic_gateway_prod 2>/dev/null || true
-            docker exec cosmic_gateway_prod nginx -s reload 2>/dev/null || true
 
             echo "Cleaning up..."
             docker image prune -f

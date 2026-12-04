@@ -4,6 +4,7 @@
   "main": "src/server.js",
   "scripts": {
     "dev": "cross-env NODE_ENV=development nodemon src/server.js",
+    "dev:local": "cross-env NODE_ENV=development DB_HOST=127.0.0.1 DB_PORT=5434 DB_NAME=cosmicforge_local DB_USER=postgres DB_PASS=cosmic_local DB_SSL=false RUN_MIGRATIONS=false nodemon src/server.js",
     "repair": "node src/scripts/repair_users.js",
     "start": "cross-env NODE_ENV=production node src/server.js",
     "typeorm": "typeorm",

@@ -11,3 +11,15 @@ dist
 coverage
 tests
 .DS_Store
+# Never bake user files, logs or credentials into the image
+uploads
+logs
+*.csv
+*.xlsx
+.claude
+.github
+.husky
+scratch
+script test
+postman_collections
+postman_collections.zip
