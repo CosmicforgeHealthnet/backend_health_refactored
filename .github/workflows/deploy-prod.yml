@@ -103,75 +103,83 @@ jobs:
           script: |
             set -e
 
-            # Ensure working directory
-            DEPLOY_PATH="/root/cosmic-production"
+            IMAGE_BACKEND=${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-backend:prod-${{ env.DEPLOY_SHA }}
+            IMAGE_AI=${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-ai:prod-${{ env.DEPLOY_SHA }}
+            DEPLOY_PATH=/root/cosmic-production
+            # nginx container shared by every system on this server. Never stop or replace it here.
+            GATEWAY=cosmic_gateway_dev
+            GATEWAY_DIR=/etc/letsencrypt/cosmic-prod-gateway
+            CERT=/etc/letsencrypt/live/api.cosmicforge-healthnet.com/fullchain.pem
+
             mkdir -p $DEPLOY_PATH
-            cd $DEPLOY_PATH || exit 1
+            cd $DEPLOY_PATH
 
             echo "Syncing code..."
+            if [ ! -d .git ]; then
+              git init
+              git remote add origin https://github.com/${{ github.repository }}.git
+            fi
             git remote set-url origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
             git fetch origin
             git reset --hard ${{ env.DEPLOY_SHA }}
 
-            echo "Setting environment..."
-            echo "# Updated at: $(date)" > .env.production
-            echo "$PROD_ENV_FILE" >> .env.production
-            cp .env.production .env
+            echo "Writing environment..."
+            umask 077
+            echo "# Updated at: $(date)" > .env.production.new
+            echo "$PROD_ENV_FILE" >> .env.production.new
+            env_value() { grep -E "^$1=" .env.production.new | tail -1 | cut -d= -f2- | tr -d '"\r'; }
 
-            echo "--- Environment File Verification ---"
-            echo "Deployment path: $(pwd)"
-            echo "Files in directory:"
-            ls -la .env*
-            echo "First line of .env:"
-            head -n 1 .env
-            echo "MD5 of .env (for verification):"
-            md5sum .env
-            echo "------------------------------------"
-
-            echo "Logging into Docker Hub..."
-            echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+            echo "Checking everything is ready before touching the running containers..."
+            stop() { echo "❌ $1 Nothing was changed."; exit 1; }
+            DB_NAME_VALUE=$(env_value DB_NAME)
+            [ "$(env_value DB_HOST)" = "cosmic_postgres_prod" ] || stop "DB_HOST in PROD_ENV_FILE must be cosmic_postgres_prod."
+            [ -n "$DB_NAME_VALUE" ] || stop "DB_NAME is missing from PROD_ENV_FILE."
+            docker ps -a --format '{{.Names}}' | grep -qx cosmic_postgres_prod || stop "cosmic_postgres_prod does not exist on this server."
+            [ -f "$CERT" ] || stop "No TLS certificate for api.cosmicforge-healthnet.com."
+            docker ps --format '{{.Names}}' | grep -qx $GATEWAY || stop "The shared gateway $GATEWAY is not running."
+            docker exec $GATEWAY grep -qF '/etc/letsencrypt/*-gateway/api.inc' /etc/nginx/nginx.conf || stop "The shared gateway does not load *-gateway/api.inc yet. Deploy staging first."
 
             echo "Pulling images..."
-            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-backend:prod-${{ env.DEPLOY_SHA }}
-            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-ai:prod-${{ env.DEPLOY_SHA }}
+            echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+            docker pull $IMAGE_BACKEND
+            docker pull $IMAGE_AI
             docker pull redis:alpine
-            docker pull nginx:alpine
 
-            echo "Cleanup phase started (no daemon restart — preserves shared-postgres)..."
-            systemctl stop nginx apache2 2>/dev/null || true
-            for port in 80 443 5000; do
-                fuser -k ${port}/tcp 2>/dev/null || true
-            done
+            mv .env.production.new .env.production
+            cp .env.production .env
+            umask 022
 
-            echo "Removing production containers..."
-            for name in cosmic_gateway_prod cosmic_backend_prod cosmic_brain_prod cosmic_redis_prod; do
-                docker network disconnect -f cosmic_network_prod $name 2>/dev/null || true
-                docker update --restart=no $name 2>/dev/null || true
-                docker stop -t 10 $name 2>/dev/null || true
-                docker rm -f $name 2>/dev/null || \
-                    docker rename $name "${name}_dead_$(date +%s)" 2>/dev/null || true
-            done
-
-            echo "Removing any leftover dead/renamed prod containers..."
-            for dead in $(docker ps -a --format '{{.Names}}' | grep -E '^cosmic_(gateway|backend|brain|redis)_prod_dead_'); do
-                docker update --restart=no $dead 2>/dev/null || true
-                docker stop -t 10 $dead 2>/dev/null || true
-                docker rm -f $dead 2>/dev/null || true
-            done
-
-            docker network rm cosmic_network_prod 2>/dev/null || true
-
-            echo "Final port sweep before starting containers..."
-            for port in 80 443 5000; do
-                fuser -k ${port}/tcp 2>/dev/null || true
-            done
-            sleep 2
-            echo "Containers cleared."
-
-            echo "Starting network..."
+            echo "Connecting the production database..."
+            # Long-lived container created once on the server and never published to the internet.
             docker network create cosmic_network_prod 2>/dev/null || true
+            docker start cosmic_postgres_prod >/dev/null
+            docker network connect cosmic_network_prod cosmic_postgres_prod 2>/dev/null || true
+            for i in $(seq 1 30); do
+              docker exec cosmic_postgres_prod pg_isready -q -U postgres -d "$DB_NAME_VALUE" && break
+              sleep 2
+            done
 
-            echo "Starting Redis..."
+            TABLES=$(docker exec cosmic_postgres_prod psql -U postgres -d "$DB_NAME_VALUE" -tAc \
+              "select count(*) from information_schema.tables where table_schema='public'")
+            if [ "$TABLES" = "0" ]; then
+              echo "Empty database '$DB_NAME_VALUE' - creating schema from entities (one-time)..."
+              docker run --rm \
+                --network cosmic_network_prod \
+                --env-file .env.production \
+                -e NODE_ENV=production \
+                $IMAGE_BACKEND \
+                node scripts/bootstrap-empty-db.js
+            else
+              echo "Database already has $TABLES tables - skipping bootstrap."
+            fi
+
+            echo "Replacing production containers (no other system is touched)..."
+            for name in cosmic_backend_prod cosmic_brain_prod cosmic_redis_prod; do
+              docker stop -t 10 $name 2>/dev/null || true
+              docker rm -f $name 2>/dev/null || true
+            done
+
+            # No published ports: the public reaches the backend only through the gateway.
             docker run -d \
               --name cosmic_redis_prod \
               --network cosmic_network_prod \
@@ -179,87 +187,59 @@ jobs:
               --network-alias redis \
               redis:alpine
 
-            echo "Starting AI..."
             docker run -d \
               --name cosmic_brain_prod \
               --network cosmic_network_prod \
               --restart unless-stopped \
               --env-file .env.production \
-              ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-ai:prod-${{ env.DEPLOY_SHA }}
-              
-            echo "Starting Backend..."
+              $IMAGE_AI
+
             # The container runs as the unprivileged "node" user (uid 1000), so it must own the uploads folder.
             mkdir -p $DEPLOY_PATH/uploads
             chown -R 1000:1000 $DEPLOY_PATH/uploads
-            # Port 5000 is bound to localhost only: the public reaches the backend through nginx (80/443),
-            # which talks to it over the Docker network. Docker-published ports bypass ufw, so never use -p 5000:5000.
             docker run -d \
               --name cosmic_backend_prod \
               --network cosmic_network_prod \
               --restart unless-stopped \
-               --env-file .env.production \
-               -e NODE_ENV=production \
-               -e PORT=5000 \
-               -p 127.0.0.1:5000:5000 \
-               -v $DEPLOY_PATH/uploads:/app/uploads \
-               ${{ secrets.DOCKERHUB_USERNAME }}/cosmicforge-backend:prod-${{ env.DEPLOY_SHA }}
-              
-            echo "Freeing port 80/443 — force-removing any container holding these ports..."
-            docker rm -f cosmic_gateway_dev 2>/dev/null || true
-            docker rm -f shared-nginx 2>/dev/null || true
-            docker ps --format '{{.ID}} {{.Ports}}' | grep '0.0.0.0:80' | awk '{print $1}' | xargs -r docker rm -f 2>/dev/null || true
-            docker ps --format '{{.ID}} {{.Ports}}' | grep '0.0.0.0:443' | awk '{print $1}' | xargs -r docker rm -f 2>/dev/null || true
-            for port in 80 443; do fuser -k ${port}/tcp 2>/dev/null || true; done
-            sleep 5
+              --env-file .env.production \
+              -e NODE_ENV=production \
+              -e PORT=5000 \
+              -v $DEPLOY_PATH/uploads:/app/uploads \
+              $IMAGE_BACKEND
 
-            echo "Starting Gateway..."
-            mkdir -p $DEPLOY_PATH/certbot
-            docker run -d \
-              --name cosmic_gateway_prod \
-              --network cosmic_network_prod \
-              --restart unless-stopped \
-              -p 80:80 -p 443:443 \
-              -v $DEPLOY_PATH/deployment/nginx.production.conf:/etc/nginx/nginx.conf:ro \
-              -v $DEPLOY_PATH/uploads:/app/uploads:ro \
-              -v /etc/letsencrypt:/etc/letsencrypt:ro \
-              -v $DEPLOY_PATH/certbot:/var/www/certbot:ro \
-              nginx:alpine
-
-            # Connect gateway to any app networks it may need to proxy.
-            for NETWORK in cosmic_network_dev cosmic_lab_network_staging cosmic_lab_network_prod; do
-                if docker network inspect "$NETWORK" >/dev/null 2>&1; then
-                    echo "Connecting production gateway to $NETWORK..."
-                    docker network connect "$NETWORK" cosmic_gateway_prod 2>/dev/null || true
-                else
-                    echo "⚠️ Skip connecting to $NETWORK (network not found)"
-                fi
-            done
-
-            echo "Cleaning images..."
-            docker image prune -f
-
-            echo "Deployment finished. Waiting for backend to become healthy..."
-            for i in {1..12}; do
-              if curl -s -k --connect-timeout 5 --max-time 10 https://api.cosmicforge-healthnet.com/health | grep -q "version"; then
-                echo "✅ Backend is LIVE and healthy! The deployment is successful."
-                docker ps --filter "name=cosmic_*_prod"
-                exit 0
+            echo "Waiting for the backend to become healthy..."
+            HEALTHY=no
+            for i in $(seq 1 15); do
+              if docker exec cosmic_backend_prod wget -qO- http://localhost:5000/health 2>/dev/null | grep -q version; then
+                HEALTHY=yes; break
               fi
-              echo "Waiting for backend... attempt $i/12"
-              echo "Gateway status:"
-              docker ps --filter "name=cosmic_gateway_prod"
-              echo "Production backend status:"
-              docker ps --filter "name=cosmic_backend_prod"
+              echo "Waiting for backend... attempt $i/15"
               sleep 10
             done
+            if [ "$HEALTHY" != yes ]; then
+              echo "❌ Production backend failed its health check!"
+              docker ps -a --filter "name=_prod"
+              docker logs cosmic_backend_prod --tail 100
+              exit 1
+            fi
 
-            echo "❌ Backend failed to start or is not accessible!"
-            docker ps -a --filter "name=cosmic_"
-            echo "--- Gateway Logs ---"
-            docker logs cosmic_gateway_prod --tail 50
-            echo "--- Backend Logs ---"
-            docker logs cosmic_backend_prod --tail 100
-            exit 1
+            echo "Publishing production on the shared gateway..."
+            docker network connect cosmic_network_prod $GATEWAY 2>/dev/null || true
+            mkdir -p $GATEWAY_DIR/web
+            rm -f $GATEWAY_DIR/previous
+            if [ -f $GATEWAY_DIR/api.inc ]; then cp $GATEWAY_DIR/api.inc $GATEWAY_DIR/previous; fi
+            cp deployment/gateway/cosmic-production.inc $GATEWAY_DIR/api.inc
+            if ! docker exec $GATEWAY nginx -t; then
+              # Put the old file back: a broken include would stop every system on this gateway.
+              if [ -f $GATEWAY_DIR/previous ]; then mv $GATEWAY_DIR/previous $GATEWAY_DIR/api.inc; else rm -f $GATEWAY_DIR/api.inc; fi
+              echo "❌ nginx rejected the production config. It was rolled back; other systems are unaffected."
+              exit 1
+            fi
+            docker exec $GATEWAY nginx -s reload
+
+            docker image prune -f
+            docker ps --filter "name=cosmic_" --format "table {{.Names}}\t{{.Status}}"
+            echo "✅ Production backend is live."
 
   verify:
     name: Verify live production (HTTPS + security checks)
