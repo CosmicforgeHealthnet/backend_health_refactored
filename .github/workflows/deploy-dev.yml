@@ -218,7 +218,7 @@ jobs:
                node src/server.js
 
             echo "Starting Nginx Gateway (HTTPS for dev-api.cosmicforge-healthnet.com)..."
-            # Staging has its own server, so its gateway owns ports 80/443 directly.
+            # This gateway owns ports 80/443 and also serves the other systems on this server.
             if [ ! -f /etc/letsencrypt/live/dev-api.cosmicforge-healthnet.com/fullchain.pem ]; then
               echo "❌ No TLS certificate for dev-api.cosmicforge-healthnet.com. Run certbot on the server first."
               exit 1
@@ -232,6 +232,10 @@ jobs:
               -v $(pwd)/uploads:/app/uploads:ro \
               -v /etc/letsencrypt:/etc/letsencrypt:ro \
               nginx:alpine
+            # The gateway was recreated: reattach it to production, if production runs here.
+            if docker network inspect cosmic_network_prod >/dev/null 2>&1; then
+              docker network connect cosmic_network_prod cosmic_gateway_dev
+            fi
 
             echo "Cleaning up..."
             docker image prune -f
