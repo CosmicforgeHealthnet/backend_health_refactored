@@ -1,4 +1,5 @@
 const axios               = require("axios");
+const paystackHttp = require("../../../shared/services/paystackHttp");
 const AppDataSource       = require("../../../config/database");
 const sessionRepository   = require("../repositories/sessionRepository");
 const cartRepository      = require("../repositories/prescriptionCartRepository");
@@ -256,7 +257,7 @@ class PharmacySessionService {
             );
             authUrl = resp.data.data.link;
         } else {
-            const resp = await axios.post(
+            const resp = await paystackHttp.post(
                 "https://api.paystack.co/transaction/initialize",
                 {
                     email:        patient.email,
