@@ -2,6 +2,7 @@ const asyncHandler          = require("express-async-handler");
 const pharmacyProfileRepo   = require("../repositories/pharmacyProfileRepository");
 const pharmacyWalletService = require("../services/pharmacyWalletService");
 const pharmacyDisputeService = require("../services/pharmacyDisputeService");
+const paystackHttp          = require("../../../shared/services/paystackHttp");
 
 async function resolvePharmacyId(userId) {
   const profile = await pharmacyProfileRepo.findByUserId(userId);
@@ -57,6 +58,17 @@ class PharmacyWalletController {
   });
 
   // ─── Bank accounts ────────────────────────────────────────────────────────
+
+  // The banks a payout can go to, from the server: Paystack's list, or on staging CosmicForge Pay's sandbox banks.
+  // The dashboard no longer has to ask Paystack from the browser.
+  getBanks = asyncHandler(async (req, res) => {
+    await resolvePharmacyId(req.user.sub);
+    const r = await paystackHttp.get("https://api.paystack.co/bank?currency=NGN&per_page=100", {
+      headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` },
+    });
+    const data = (r.data?.data || []).map((b) => ({ name: b.name, code: b.code }));
+    res.status(200).json({ success: true, data });
+  });
 
   getBankAccounts = asyncHandler(async (req, res) => {
     const pharmacyId = await resolvePharmacyId(req.user.sub);
