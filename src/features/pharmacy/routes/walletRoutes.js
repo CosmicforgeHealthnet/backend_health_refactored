@@ -58,6 +58,13 @@ router.patch("/payouts/:payoutId/cancel", authenticateJWT, pharmacyWalletControl
 // ─── Bank accounts ────────────────────────────────────────────────────────────
 
 /**
+ * @route   GET /api/pharmacy/wallet/banks
+ * @desc    Banks a payout can go to (on staging, CosmicForge Pay's sandbox banks)
+ * @access  Pharmacy staff
+ */
+router.get("/banks", authenticateJWT, pharmacyWalletController.getBanks);
+
+/**
  * @route   GET /api/pharmacy/wallet/bank-accounts
  * @desc    List all saved bank accounts for this pharmacy
  * @access  Pharmacy staff

@@ -7,6 +7,7 @@ const doctorWalletRepository = require("../repositories/doctorWalletRepository")
 const walletWithdrawalRepository = require("../repositories/walletWithdrawalRepository");
 const userRepository = require("../../auth/repositories/userRepository");
 const axios = require("axios");
+const paystackHttp = require("../../../shared/services/paystackHttp");
 
 // Hardcoded country → currency map. No API calls, instant lookup.
 // Covers all countries supported by Flutterwave + Paystack.
@@ -643,7 +644,7 @@ class WalletService {
    */
   async resolveWithPaystack(accountNumber, bankCode) {
     try {
-      const response = await axios.get(
+      const response = await paystackHttp.get(
         `https://api.paystack.co/bank/resolve?account_number=${accountNumber}&bank_code=${bankCode}`,
         {
           headers: {
@@ -892,7 +893,7 @@ class WalletService {
    */
   async getPaystackBanks() {
     try {
-      const response = await axios.get(
+      const response = await paystackHttp.get(
         'https://api.paystack.co/bank',
         {
           headers: {
@@ -1007,7 +1008,7 @@ class WalletService {
   async getPaystackBalance() {
     try {
       console.log("🔍 Fetching Paystack balance...");
-      const response = await axios.get('https://api.paystack.co/balance', {
+      const response = await paystackHttp.get('https://api.paystack.co/balance', {
         headers: {
           'Authorization': `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
           'Content-Type': 'application/json'
@@ -1135,7 +1136,7 @@ class WalletService {
 
       console.log('📝 Creating recipient with payload:', recipientPayload);
 
-      const recipientResponse = await axios.post(
+      const recipientResponse = await paystackHttp.post(
         'https://api.paystack.co/transferrecipient',
         recipientPayload,
         {
@@ -1170,7 +1171,7 @@ class WalletService {
 
       console.log('💸 Initiating transfer with payload:', transferPayload);
 
-      const transferResponse = await axios.post(
+      const transferResponse = await paystackHttp.post(
         'https://api.paystack.co/transfer',
         transferPayload,
         {

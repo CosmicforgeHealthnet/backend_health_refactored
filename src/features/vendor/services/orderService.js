@@ -1,4 +1,5 @@
 const axios               = require("axios");
+const paystackHttp = require("../../../shared/services/paystackHttp");
 const AppDataSource       = require("../../../config/database");
 const orderRepository     = require("../repositories/orderRepository");
 const vendorRepository    = require("../repositories/vendorRepository");
@@ -95,7 +96,7 @@ class OrderService {
             );
             authUrl = response.data.data.link;
         } else {
-            const response = await axios.post(
+            const response = await paystackHttp.post(
                 "https://api.paystack.co/transaction/initialize",
                 {
                     email:        user.email,

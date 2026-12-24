@@ -10,6 +10,7 @@ const {
   sendSubscriptionPaymentReceiptWhatsApp,
 } = require("../../notifications/whatsapp/helper");
 const axios = require("axios");
+const paystackHttp = require("../../../shared/services/paystackHttp");
 
 class PaymentService {
   constructor() {
@@ -190,7 +191,7 @@ class PaymentService {
         channels: ["card"]
       };
 
-      const response = await axios.post(
+      const response = await paystackHttp.post(
         `${this.paystackBaseUrl}/transaction/initialize`,
         payload,
         {
@@ -402,7 +403,7 @@ class PaymentService {
    */
   async verifyPaystackTokenization(reference) {
     try {
-      const response = await axios.get(
+      const response = await paystackHttp.get(
         `${this.paystackBaseUrl}/transaction/verify/${reference}`,
         {
           headers: {
@@ -474,7 +475,7 @@ class PaymentService {
           }
         );
       } else if (provider === 'paystack') {
-        await axios.post(
+        await paystackHttp.post(
           `${this.paystackBaseUrl}/refund`,
           {
             transaction: transactionData.reference,
@@ -528,7 +529,7 @@ class PaymentService {
           };
         }
       } else if (provider === 'paystack') {
-        const response = await axios.get(
+        const response = await paystackHttp.get(
           `${this.paystackBaseUrl}/transaction/verify/${reference}`,
           {
             headers: {
@@ -840,7 +841,7 @@ class PaymentService {
         currency: transaction.originalCurrency
       };
 
-      const response = await axios.post(
+      const response = await paystackHttp.post(
         `${this.paystackBaseUrl}/transaction/charge_authorization`,
         payload,
         {
@@ -1445,7 +1446,7 @@ class PaymentService {
         payload.channels = ["card"];
       }
 
-      const response = await axios.post(
+      const response = await paystackHttp.post(
         `${this.paystackBaseUrl}/transaction/initialize`,
         payload,
         {
@@ -1566,7 +1567,7 @@ class PaymentService {
    */
   async verifyPaystackPayment(reference) {
     try {
-      const response = await axios.get(
+      const response = await paystackHttp.get(
         `${this.paystackBaseUrl}/transaction/verify/${reference}`,
         {
           headers: {
@@ -2707,7 +2708,7 @@ class PaymentService {
         merchant_note: `Refund for cancelled appointment - Transaction ${transaction.id}`
       };
 
-      const response = await axios.post(
+      const response = await paystackHttp.post(
         `${this.paystackBaseUrl}/refund`,
         payload,
         {

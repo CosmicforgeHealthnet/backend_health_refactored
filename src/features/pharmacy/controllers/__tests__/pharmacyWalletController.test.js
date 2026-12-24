@@ -8,10 +8,12 @@
 jest.mock('../../services/pharmacyWalletService');
 jest.mock('../../services/pharmacyDisputeService');
 jest.mock('../../repositories/pharmacyProfileRepository');
+jest.mock('../../../../shared/services/paystackHttp');
 
 const pharmacyWalletService = require('../../services/pharmacyWalletService');
 const pharmacyDisputeService = require('../../services/pharmacyDisputeService');
 const pharmacyProfileRepo    = require('../../repositories/pharmacyProfileRepository');
+const paystackHttp           = require('../../../../shared/services/paystackHttp');
 
 const controller = require('../pharmacyWalletController');
 
@@ -210,4 +212,24 @@ test('a rejected service call reaches next(), not an unhandled rejection', async
   await flush();
 
   expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: 'Amount exceeds available balance' }));
+});
+
+test('getBanks lists the banks from the server, names and codes only', async () => {
+  paystackHttp.get = jest.fn().mockResolvedValue({ data: { status: true, data: [{ id: 1, name: 'CosmicForge Test Bank', code: '900001', slug: 'x' }] } });
+  const res = makeRes();
+  await controller.getBanks({ user: { sub: USER_ID } }, res, jest.fn());
+  await flush();
+  expect(paystackHttp.get).toHaveBeenCalledWith(expect.stringContaining('https://api.paystack.co/bank'), expect.any(Object));
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith({ success: true, data: [{ name: 'CosmicForge Test Bank', code: '900001' }] });
+});
+
+test('getBanks needs a pharmacy profile', async () => {
+  pharmacyProfileRepo.findByUserId = jest.fn().mockResolvedValue(null);
+  paystackHttp.get = jest.fn();
+  const next = jest.fn();
+  await controller.getBanks({ user: { sub: USER_ID } }, makeRes(), next);
+  await flush();
+  expect(next).toHaveBeenCalledWith(expect.objectContaining({ status: 404 }));
+  expect(paystackHttp.get).not.toHaveBeenCalled();
 });

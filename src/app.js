@@ -596,6 +596,7 @@ app.use("/api/webhooks/payments", paymentFeature.webhookRouter); // Public webho
 app.use("/api/webhooks/pharmacy", require("./features/pharmacy/routes/pharmacyWebhookRoutes")); // Pharmacy payment webhooks
 app.use("/api/webhooks/vendor/promotions", require("./features/vendor/routes/promotionWebhookRoutes")); // Vendor promotion payment webhooks
 app.use("/api/webhooks/vendor/orders",    require("./features/vendor/routes/orderWebhookRoutes"));    // Vendor order payment webhooks
+app.use("/api/webhooks/cosmicforge", require("./features/payments/routes/cosmicforgeWebhook")); // CosmicForge Pay sandbox webhooks (staging only)
 app.use("/api/transactions", authenticateJWT, transactionFeature.router);
 app.use("/api/support", authenticateJWT, supportFeature.router);
 app.use("/api/ai-support", authenticateJWT, supportFeature.aiLiveSupportRouter);
@@ -673,6 +674,7 @@ app.post("/api/internal/lab/payments/initiate", async (req, res) => {
       return res.status(403).json({ success: false, message: "Forbidden" });
     }
     const axios = require("axios");
+    const paystackHttp = require("./shared/services/paystackHttp");
     const {
       orderId, orderNumber, patientEmail, patientName, patientPhone,
       amount, currency = "NGN", provider = "paystack",
@@ -686,7 +688,7 @@ app.post("/api/internal/lab/payments/initiate", async (req, res) => {
     let paymentUrl, providerReference;
 
     if (prov === "paystack") {
-      const r = await axios.post(
+      const r = await paystackHttp.post(
         "https://api.paystack.co/transaction/initialize",
         {
           email: patientEmail,

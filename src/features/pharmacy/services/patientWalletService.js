@@ -1,4 +1,5 @@
 const axios = require("axios");
+const paystackHttp = require("../../../shared/services/paystackHttp");
 const { v4: uuidv4 } = require("uuid");
 
 const patientWalletRepo    = require("../repositories/patientWalletRepository");
@@ -193,7 +194,7 @@ async function resolveCurrency(countryCode) {
 
 async function _initPaystackTopUp(patientId, amountLocal, currency, reference) {
   const amountKobo = Math.round(amountLocal * 100);
-  const res = await axios.post(
+  const res = await paystackHttp.post(
     "https://api.paystack.co/transaction/initialize",
     {
       amount:    amountKobo,

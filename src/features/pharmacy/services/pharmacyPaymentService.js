@@ -15,6 +15,7 @@ const { formatInvoice }       = require("./invoiceService");
 const { getIO }               = require("../../../config/websocket");
 
 const axios                   = require("axios");
+const paystackHttp = require("../../../shared/services/paystackHttp");
 
 const notificationService     = new NotificationService();
 
@@ -266,7 +267,7 @@ const pharmacyPaymentService = {
     // Paystack amounts in subunits (kobo for NGN, cents for USD)
     const subunitAmount = Math.round(amountLocal * 100);
 
-    const response = await axios.post(
+    const response = await paystackHttp.post(
       "https://api.paystack.co/transaction/initialize",
       {
         email:     invoice.patient?.email ?? `patient-${patientId}@cosmicforge.health`,
@@ -381,7 +382,7 @@ const pharmacyPaymentService = {
     const secret = process.env.PAYSTACK_SECRET_KEY;
     if (!secret) return { success: false, gatewayStatus: "no_key" };
 
-    const resp = await axios.get(
+    const resp = await paystackHttp.get(
       `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
       { headers: { Authorization: `Bearer ${secret}` } }
     );

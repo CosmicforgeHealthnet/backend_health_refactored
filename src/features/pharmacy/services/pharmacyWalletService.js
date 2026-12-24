@@ -12,6 +12,7 @@ const WalletTxnSchema       = require("../entities/PharmacyWalletTransaction");
 
 const AppDataSource         = require("../../../config/database");
 const axios                 = require("axios");
+const paystackHttp = require("../../../shared/services/paystackHttp");
 
 const notificationService   = new NotificationService();
 
@@ -384,7 +385,7 @@ const pharmacyWalletService = {
       throw new Error("Bank account has no Paystack recipient code");
     }
 
-    const response = await axios.post(
+    const response = await paystackHttp.post(
       "https://api.paystack.co/transfer",
       {
         source:    "balance",
@@ -486,7 +487,7 @@ const pharmacyWalletService = {
     try {
       const secret = process.env.PAYSTACK_SECRET_KEY;
       if (secret) {
-        const resolveResp = await axios.get(
+        const resolveResp = await paystackHttp.get(
           `https://api.paystack.co/bank/resolve?account_number=${accountNumber}&bank_code=${bankCode}`,
           { headers: { Authorization: `Bearer ${secret}` } }
         );
@@ -496,7 +497,7 @@ const pharmacyWalletService = {
         }
 
         // Create transfer recipient
-        const recipientResp = await axios.post(
+        const recipientResp = await paystackHttp.post(
           "https://api.paystack.co/transferrecipient",
           {
             type:           "nuban",
