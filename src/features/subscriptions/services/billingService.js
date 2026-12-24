@@ -278,7 +278,8 @@ class BillingService {
       : await paymentService.processPaystackPayment(transaction, userData);
 
     if (!result.success || !result.authUrl) {
-      throw new Error("Payment provider failed to generate redirect URL");
+      // Say why: the provider's own message (never a secret) tells a wrong setting from a refused payment.
+      throw new Error(`Payment provider failed to generate redirect URL${result.error ? `: ${result.error}` : ""}`);
     }
 
     return result.authUrl;

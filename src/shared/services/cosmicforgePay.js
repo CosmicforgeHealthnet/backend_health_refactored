@@ -7,6 +7,8 @@
  *
  * Env (staging .env only): COSMICFORGE_API_URL, COSMICFORGE_MERCHANT_ID, COSMICFORGE_SECRET_KEY,
  * COSMICFORGE_WEBHOOK_SECRET, and COSMICFORGE_RETURN_URL for payments started without a callback_url.
+ * The sandbox takes NGN only: a USD amount is turned into naira at COSMICFORGE_USD_RATE (default 1500, a test
+ * figure, not a market rate), and the original amount is kept in the payment's metadata and reported back.
  */
 const axios = require("axios");
 const crypto = require("node:crypto");
@@ -94,6 +96,20 @@ function naira(currency) {
   return c;
 }
 
+/** Naira per US dollar in the sandbox: a fixed test figure, so the same price always gives the same amount. */
+function usdRate() {
+  const r = Number(process.env.COSMICFORGE_USD_RATE || 1500);
+  if (!Number.isFinite(r) || r <= 0 || r > 100000) throw failure(503, "COSMICFORGE_USD_RATE is not a valid number");
+  return r;
+}
+
+/** An amount in minor units of `currency`, as kobo: NGN as it is, USD at the sandbox rate; anything else refused. */
+function inKobo(amount, currency) {
+  const c = String(currency || "NGN").toUpperCase();
+  if (c === "USD") return { amount_minor: kobo(Number(amount) * usdRate()), currency: "NGN", original: { amount: kobo(amount), currency: c } };
+  return { amount_minor: kobo(amount), currency: naira(c), original: null };
+}
+
 /** The customer record for a user, made the first time a card may be saved. */
 async function customerFor(userId) {
   const value = `user:${userId}`;
@@ -130,12 +146,17 @@ async function initialize(body = {}) {
   if (typeof metadata === "string") {
     try { metadata = JSON.parse(metadata); } catch { metadata = { value: metadata }; }
   }
+  if (!(metadata && typeof metadata === "object" && !Array.isArray(metadata))) metadata = undefined;
+  const money = inKobo(body.amount, body.currency);
+  if (money.original) {
+    metadata = { ...metadata, sandbox_original_amount: money.original.amount, sandbox_original_currency: money.original.currency };
+  }
   const session = {
-    amount_minor: kobo(body.amount),
-    currency: naira(body.currency),
+    amount_minor: money.amount_minor,
+    currency: money.currency,
     reference,
     return_url: withReference(returnUrl, reference),
-    metadata: metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata : undefined,
+    metadata,
   };
   if (Array.isArray(body.channels) && body.channels.length) {
     const methods = [];
@@ -197,13 +218,16 @@ async function transaction(reference) {
       authorization.exp_year = String(card.exp_year);
     }
   }
+  // A USD price paid in naira is reported in the currency the caller asked for.
+  const m = s.metadata || {};
+  const original = Number.isInteger(m.sandbox_original_amount) && m.sandbox_original_currency === "USD";
   return {
     id: s.payment_id,
     reference: s.reference,
     status: SESSION_STATUS[s.state] || "ongoing",
     gateway_response: s.state === "paid" ? "Approved" : s.state,
-    amount: s.amount_minor,
-    currency: s.currency,
+    amount: original ? m.sandbox_original_amount : s.amount_minor,
+    currency: original ? "USD" : s.currency,
     channel: s.method === "bank_transfer" ? "bank_transfer" : "card",
     fees: intent ? intent.fee_minor || 0 : 0,
     paid_at: s.paid_at || null,
@@ -242,7 +266,8 @@ async function verify(reference) {
 async function chargeAuthorization(body = {}) {
   const card = String(body.authorization_code || "");
   if (!/^[0-9a-f-]{36}$/i.test(card)) throw failure(400, "Invalid authorization code");
-  const charge = { amount_minor: kobo(body.amount), currency: naira(body.currency) };
+  const money = inKobo(body.amount, body.currency);
+  const charge = { amount_minor: money.amount_minor, currency: money.currency };
   if (body.reference) {
     if (!REFERENCE.test(body.reference)) throw failure(400, "Invalid reference");
     charge.reference = body.reference;
@@ -265,7 +290,8 @@ async function refund(body = {}) {
   }
   if (!payment || payment.kind !== "payment") throw failure(404, MESSAGES.not_found);
   const left = payment.amount_minor - (payment.refunded_minor || 0) - (payment.refund_pending_minor || 0);
-  const amount = body.amount ? kobo(body.amount) : left;
+  // A USD refund of a USD price is turned into naira the same way, and never more than is left.
+  const amount = body.amount ? Math.min(inKobo(body.amount, body.currency).amount_minor, left) : left;
   const reason = String(body.merchant_note || body.customer_note || "Refund").replace(/\s+/g, " ").trim().slice(0, 200) || "Refund";
   const r = await cufs("POST", "/intents", { kind: "refund", amount_minor: amount, currency: payment.currency, payment_id: payment.id, reason },
     keyFor("refund", crypto.randomUUID()));

@@ -89,10 +89,47 @@ describe("payments", () => {
     expect(new URL(call.data.return_url).searchParams.get("x")).toBe("1");
   });
 
-  test("NGN only", async () => {
+  test("NGN and USD only", async () => {
     on();
-    await expect(paystackHttp.post("https://api.paystack.co/transaction/initialize", { amount: 100, currency: "USD", reference: "R1", callback_url: "https://a.example" }))
+    await expect(paystackHttp.post("https://api.paystack.co/transaction/initialize", { amount: 100, currency: "GHS", reference: "R1", callback_url: "https://a.example" }))
       .rejects.toMatchObject({ response: { data: { message: expect.stringContaining("NGN only") } } });
+    process.env.COSMICFORGE_USD_RATE = "abc";
+    await expect(paystackHttp.post("https://api.paystack.co/transaction/initialize", { amount: 100, currency: "USD", reference: "R1", callback_url: "https://a.example" }))
+      .rejects.toMatchObject({ response: { status: 503 } });
+  });
+
+  test("a USD price is paid in naira at the sandbox rate, and verify reports it in USD", async () => {
+    on();
+    api({ "POST /checkout-sessions": [201, { id: "cs1", url: "https://c.example/pay/x", reference: "PST-9" }] });
+    await paystackHttp.post("https://api.paystack.co/transaction/initialize", {
+      amount: 1999, currency: "USD", reference: "PST-9", callback_url: "https://a.example", metadata: { transaction_id: "t9" },
+    });
+    expect(sent("post", "/checkout-sessions").data).toMatchObject({ amount_minor: 2998500, currency: "NGN",
+      metadata: { transaction_id: "t9", sandbox_original_amount: 1999, sandbox_original_currency: "USD" } });
+
+    process.env.COSMICFORGE_USD_RATE = "1000";
+    api({ "POST /cards/11111111-1111-4111-8111-111111111111/charge": [201, { id: "p", reference: "R", state: "sandbox_confirmed", amount_minor: 1999000, currency: "NGN" }] });
+    await paystackHttp.post("https://api.paystack.co/transaction/charge_authorization", { authorization_code: "11111111-1111-4111-8111-111111111111", amount: 1999, currency: "USD" });
+    expect(sent("post", "/charge").data).toEqual({ amount_minor: 1999000, currency: "NGN" });
+
+    api({ "GET /checkout-sessions": [200, { items: [{ payment_id: "p9", reference: "PST-9", state: "open", amount_minor: 2998500, currency: "NGN",
+      metadata: { sandbox_original_amount: 1999, sandbox_original_currency: "USD" } }] }] });
+    const r = await paystackHttp.get("https://api.paystack.co/transaction/verify/PST-9");
+    expect(r.data.data).toMatchObject({ amount: 1999, currency: "USD" });
+  });
+
+  test("a USD refund is turned into naira, never more than is left", async () => {
+    on();
+    api({
+      "GET /checkout-sessions": [200, { items: [{ payment_id: "pay1", reference: "PST-1" }] }],
+      "GET /intents/pay1": [200, { id: "pay1", kind: "payment", reference: "PST-1", amount_minor: 2998500, currency: "NGN", refunded_minor: 0 }],
+      "POST /intents": [201, { id: "rf1", amount_minor: 1500000, currency: "NGN" }],
+    });
+    await paystackHttp.post("https://api.paystack.co/refund", { transaction: "PST-1", amount: 1000, currency: "USD" });
+    expect(sent("post", "/intents").data).toMatchObject({ amount_minor: 1500000, currency: "NGN" });
+    axios.request.mockClear();
+    await paystackHttp.post("https://api.paystack.co/refund", { transaction: "PST-1", amount: 5000, currency: "USD" });
+    expect(sent("post", "/intents").data).toMatchObject({ amount_minor: 2998500 });
   });
 
   test("card saving asks for the customer's record and the tick", async () => {
