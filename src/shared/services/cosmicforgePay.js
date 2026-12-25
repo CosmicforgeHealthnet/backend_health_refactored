@@ -110,9 +110,9 @@ function inKobo(amount, currency) {
   return { amount_minor: kobo(amount), currency: naira(c), original: null };
 }
 
-/** The customer record for a user, made the first time a card may be saved. */
-async function customerFor(userId) {
-  const value = `user:${userId}`;
+/** The customer record for a payer ("user:<id>" or "vendor:<id>"): found if it exists, so each payer has one. */
+async function customerFor(userIdOrValue) {
+  const value = /^(user|vendor):/.test(String(userIdOrValue)) ? String(userIdOrValue) : `user:${userIdOrValue}`;
   const found = await cufs("GET", `/customers?q=${encodeURIComponent(value)}&limit=100`);
   const same = (found.items || []).find((c) => c.value === value);
   if (same) return same.id;
@@ -127,6 +127,23 @@ async function customerFor(userId) {
 }
 
 // ---------- payments ----------
+
+const ID = /^[A-Za-z0-9_-]{1,80}$/;
+
+/** Who pays, from what the caller put in the metadata: a user (patient), or a vendor paying for a promotion. */
+async function payerOf(metadata) {
+  if (!metadata) return null;
+  const user = metadata.user_id || metadata.userId || metadata.patientId;
+  if (user && ID.test(String(user))) return `user:${user}`;
+  if (metadata.promotionId && metadata.vendorId && ID.test(String(metadata.vendorId))) return `vendor:${metadata.vendorId}`;
+  if (metadata.transaction_id) {
+    // Subscriptions and consultations name only their transaction; its patient is the payer.
+    const transactions = require("../../features/payments/repositories/transactionRepository");
+    const t = await transactions.findById(metadata.transaction_id);
+    if (t && t.patientId && ID.test(String(t.patientId))) return `user:${t.patientId}`;
+  }
+  return null;
+}
 
 /** Paystack sends the customer back with ?trxref=…&reference=…; the pages that check a payment read them. */
 function withReference(returnUrl, reference) {
@@ -165,12 +182,20 @@ async function initialize(body = {}) {
     if (methods.length) session.methods = methods;
   }
   if (body.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email)) session.customer = { email: body.email };
-  // Saving a card (Paystack's "authorization") needs a customer record, and the customer's own tick.
-  const userId = metadata && (metadata.user_id || metadata.userId || metadata.patientId);
-  if (metadata && metadata.tokenization_flow && userId) {
-    session.customer_id = await customerFor(userId);
+  // Each payment is linked to its payer's customer record, so the console shows who paid. Saving a card
+  // (Paystack's "authorization") needs that record, and the customer's own tick.
+  const payer = await payerOf(metadata).catch(() => null);
+  if (metadata && metadata.tokenization_flow && payer) {
+    session.customer_id = await customerFor(payer);
     session.save_card = true;
     session.methods = ["card"];
+  } else if (payer) {
+    try {
+      session.customer_id = await customerFor(payer);
+    } catch (e) {
+      // A payment never fails for want of a customer record.
+      console.warn("[CosmicForgePay] no customer record:", e.message);
+    }
   }
   const made = await cufs("POST", "/checkout-sessions", session, keyFor("init", reference, JSON.stringify(session)));
   return answer({ authorization_url: made.url, access_code: made.id, reference: made.reference }, "Authorization URL created");
