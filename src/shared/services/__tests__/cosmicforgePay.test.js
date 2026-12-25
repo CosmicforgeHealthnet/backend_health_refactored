@@ -1,5 +1,7 @@
 jest.mock("axios");
+jest.mock("../../../features/payments/repositories/transactionRepository", () => ({ findById: jest.fn() }));
 const axios = require("axios");
+const transactions = require("../../../features/payments/repositories/transactionRepository");
 const crypto = require("node:crypto");
 const paystackHttp = require("../paystackHttp");
 const cf = require("../cosmicforgePay");
@@ -130,6 +132,63 @@ describe("payments", () => {
     axios.request.mockClear();
     await paystackHttp.post("https://api.paystack.co/refund", { transaction: "PST-1", amount: 5000, currency: "USD" });
     expect(sent("post", "/intents").data).toMatchObject({ amount_minor: 2998500 });
+  });
+
+  test("each payment is linked to its payer's one customer record", async () => {
+    on();
+    const init = (metadata) => paystackHttp.post("https://api.paystack.co/transaction/initialize", {
+      email: "a@b.co", amount: 990000, currency: "NGN", reference: `PST-${Math.random().toString(36).slice(2)}`, callback_url: "https://a.example", metadata,
+    });
+    // A subscription names only its transaction: its patient is the payer, and a new record is made once.
+    transactions.findById.mockResolvedValue({ id: "t1", patientId: "p1" });
+    api({
+      "GET /customers": [200, { items: [{ id: "cu0", value: "user:p10" }] }],
+      "POST /customers": [201, { id: "cu1", value: "user:p1" }],
+      "POST /checkout-sessions": [201, { id: "cs1", url: "https://c.example/pay/x", reference: "R" }],
+    });
+    await init({ transaction_id: "t1", service_type: "subscription" });
+    expect(transactions.findById).toHaveBeenCalledWith("t1");
+    expect(sent("post", "/customers").data).toEqual({ value: "user:p1" });
+    expect(sent("post", "/checkout-sessions").data).toMatchObject({ customer_id: "cu1" });
+    expect(sent("post", "/checkout-sessions").data.save_card).toBeUndefined();
+
+    // Paying again: the same record is found, never a second one.
+    axios.request.mockClear();
+    api({
+      "GET /customers": [200, { items: [{ id: "cu1", value: "user:p1" }] }],
+      "POST /checkout-sessions": [201, { id: "cs2", url: "https://c.example/pay/y", reference: "R" }],
+    });
+    await init({ patientId: "p1", type: "wallet_topup" });
+    expect(sent("post", "/customers")).toBeUndefined();
+    expect(sent("post", "/checkout-sessions").data).toMatchObject({ customer_id: "cu1" });
+
+    // A vendor paying for a promotion is its own customer.
+    axios.request.mockClear();
+    api({
+      "GET /customers": [200, { items: [] }],
+      "POST /customers": [201, { id: "cu9", value: "vendor:v9" }],
+      "POST /checkout-sessions": [201, { id: "cs3", url: "https://c.example/pay/z", reference: "R" }],
+    });
+    await init({ promotionId: "pr1", vendorId: "v9" });
+    expect(sent("post", "/customers").data).toEqual({ value: "vendor:v9" });
+  });
+
+  test("a payment goes ahead without a customer record when none can be had", async () => {
+    on();
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+    transactions.findById.mockRejectedValue(new Error("db down"));
+    api({ "POST /checkout-sessions": [201, { id: "cs1", url: "https://c.example/pay/x", reference: "R1" }] });
+    await paystackHttp.post("https://api.paystack.co/transaction/initialize", {
+      amount: 5000, currency: "NGN", reference: "R1", callback_url: "https://a.example", metadata: { transaction_id: "t1" },
+    });
+    expect(sent("post", "/checkout-sessions").data.customer_id).toBeUndefined();
+
+    api({ "GET /customers": [500, { code: "internal" }], "POST /checkout-sessions": [201, { id: "cs2", url: "https://c.example/pay/y", reference: "R2" }] });
+    const r = await paystackHttp.post("https://api.paystack.co/transaction/initialize", {
+      amount: 5000, currency: "NGN", reference: "R2", callback_url: "https://a.example", metadata: { patientId: "p1" },
+    });
+    expect(r.data.data.authorization_url).toBe("https://c.example/pay/y");
+    expect(sent("post", "/checkout-sessions").data.customer_id).toBeUndefined();
   });
 
   test("card saving asks for the customer's record and the tick", async () => {
